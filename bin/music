@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# =============================================================================
+# bin/music — Veridian Music Server (vms) CLI entry point
+# -----------------------------------------------------------------------------
+# Thin dispatcher: parses global flags, resolves VMS_HOME, then execs the
+# matching lib/<command>.sh module. All actual behavior lives in lib/ — this
+# file should never grow command-specific logic.
+# =============================================================================
+set -o pipefail
+
+# Resolve the real path to this script even if invoked through a symlink
+# (e.g. a symlink in ~/.local/bin or /data/data/com.termux/files/usr/bin),
+# so VMS_HOME is always the actual Veridian/ project root.
+resolve_self() {
+    local src="${BASH_SOURCE[0]}"
+    while [ -h "$src" ]; do
+        local dir
+        dir="$(cd -P "$(dirname "$src")" >/dev/null 2>&1 && pwd)"
+        src="$(readlink "$src")"
+        [[ "$src" != /* ]] && src="${dir}/${src}"
+    done
+    cd -P "$(dirname "$src")" >/dev/null 2>&1 && pwd
+}
+
+VMS_BIN_DIR="$(resolve_self)"
+VMS_HOME="$(cd "${VMS_BIN_DIR}/.." && pwd)"
+VMS_LIB="${VMS_HOME}/lib"
+export VMS_HOME VMS_LIB
+
+# shellcheck source=../lib/common.sh
+source "${VMS_LIB}/common.sh" || { echo "vms: failed to load lib/common.sh" >&2; exit 70; }
+# shellcheck source=../etc/music.conf
+source "${VMS_ETC_DIR}/music.conf" || die "failed to load etc/music.conf" "$EXIT_CONFIG_ERROR"
+
+VMS_VERSION="$(cat "${VMS_HOME}/VERSION" 2>/dev/null || echo "0.0.0")"
+export VMS_VERSION VMS_ND_BIN VMS_ND_CONFIG VMS_ND_DATA_DIR VMS_ND_PORT VMS_ND_LOG_LEVEL \
+    VMS_ND_API_USER VMS_ND_API_PASS VMS_MUSIC_INTERNAL VMS_MUSIC_SDCARD VMS_MUSIC_UNIFIED \
+    VMS_SSH_PORT VMS_INTERNET_CHECK_HOST VMS_ND_REPO VMS_ND_ARCH VMS_CLEAN_CACHE_DAYS \
+    VMS_LOG_RETENTION_DAYS VMS_BACKUP_KEEP VMS_TMUX_SESSION VMS_DISTRO_NAME VMS_SD_CARD_BIND \
+    VMS_UBUNTU_ROOTFS VMS_PROJECT_NAME VMS_SHORT_NAME
+
+usage() {
+    cat <<EOF
+${C_BOLD}${VMS_PROJECT_NAME}${C_RESET}  ${C_DIM}v${VMS_VERSION}${C_RESET}
+
+${C_BOLD}USAGE${C_RESET}
+  music <command> [options]
+
+${C_BOLD}SERVICE CONTROL${C_RESET}
+  ${C_CYAN}start${C_RESET}      Start Ubuntu + Navidrome inside a persistent tmux session
+  ${C_CYAN}stop${C_RESET}       Gracefully stop Navidrome, Ubuntu, and the tmux session
+  ${C_CYAN}restart${C_RESET}    Stop then start
+  ${C_CYAN}status${C_RESET}     Full status report: services, ports, storage, library
+  ${C_CYAN}logs${C_RESET}       Attach to the live tmux session (Ctrl+B D to detach)
+  ${C_CYAN}shell${C_RESET}      Open an interactive Ubuntu shell
+
+${C_BOLD}DIAGNOSTICS${C_RESET}
+  ${C_CYAN}doctor${C_RESET}     Run the full health check suite
+  ${C_CYAN}stats${C_RESET}      Library + resource statistics
+  ${C_CYAN}network${C_RESET}    LAN / Tailscale / SSH connectivity summary
+  ${C_CYAN}monitor${C_RESET}    Real-time dashboard (updates every second)
+
+${C_BOLD}MAINTENANCE${C_RESET}
+  ${C_CYAN}scan${C_RESET}       Force a Navidrome library scan
+  ${C_CYAN}backup${C_RESET}     Create a timestamped backup
+  ${C_CYAN}clean${C_RESET}      Remove cache, old thumbnails, logs, temp files
+  ${C_CYAN}update${C_RESET}     Update Navidrome to the latest release
+  ${C_CYAN}config${C_RESET}     Interactive configuration menu
+
+${C_BOLD}INFO${C_RESET}
+  ${C_CYAN}version${C_RESET}    Print version information
+  ${C_CYAN}about${C_RESET}      About this project
+
+${C_BOLD}GLOBAL OPTIONS${C_RESET}
+  -y, --yes      Assume "yes" to any confirmation prompt
+  --debug        Verbose debug logging
+  -h, --help     Show this help (or 'music <command> --help')
+
+Run ${C_DIM}music <command> --help${C_RESET} for command-specific options.
+EOF
+}
+
+# --- Global flag parsing ------------------------------------------------------
+# Flags may appear before or after the command (e.g. `music -y clean` or
+# `music clean -y` both work) — we strip them out and pass the rest through.
+declare -a ARGS=()
+VMS_ASSUME_YES=0
+VMS_DEBUG=0
+CMD=""
+
+for arg in "$@"; do
+    case "$arg" in
+        -y|--yes) VMS_ASSUME_YES=1 ;;
+        --debug|--verbose) VMS_DEBUG=1 ;;
+        -h|--help)
+            if [ -z "$CMD" ]; then usage; exit "$EXIT_OK"; fi
+            ARGS+=("$arg")
+            ;;
+        *)
+            if [ -z "$CMD" ] && [[ "$arg" != -* ]]; then
+                CMD="$arg"
+            else
+                ARGS+=("$arg")
+            fi
+            ;;
+    esac
+done
+export VMS_ASSUME_YES VMS_DEBUG
+
+if [ -z "$CMD" ]; then
+    usage
+    exit "$EXIT_OK"
+fi
+
+MODULE="${VMS_LIB}/${CMD}.sh"
+
+case "$CMD" in
+    start|stop|restart|status|doctor|logs|shell|stats|network|backup|update|clean|version|about|scan|config|monitor)
+        if [ ! -f "$MODULE" ]; then
+            die "Command '${CMD}' is registered but ${MODULE} is missing." "$EXIT_GENERAL"
+        fi
+        export VMS_CMD="$CMD"
+        exec bash "$MODULE" "${ARGS[@]}"
+        ;;
+    *)
+        log_error "Unknown command: ${CMD}"
+        printf '\nDid you mean one of these?\n'
+        for known in start stop restart status doctor logs shell stats network backup update clean version about scan config monitor; do
+            printf '  %s\n' "$known"
+        done | grep -i "${CMD:0:1}" | head -n5
+        printf '\nRun %smusic --help%s for the full list.\n' "$C_DIM" "$C_RESET"
+        exit "$EXIT_USAGE"
+        ;;
+esac

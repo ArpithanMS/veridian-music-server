@@ -1,0 +1,12 @@
+# Runtime data — directories are tracked via .gitkeep, contents are not
+backups/*
+!backups/.gitkeep
+cache/*
+!cache/.gitkeep
+logs/*
+!logs/.gitkeep
+
+# Editor / tooling
+.idea/
+.venv/
+.claude/settings.local.json
